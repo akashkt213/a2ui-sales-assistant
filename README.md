@@ -1,0 +1,235 @@
+# Brightleaf sales assistant
+
+A sales assistant for Brightleaf Stores, a small retail chain. You ask a question
+("How did electronics do this quarter?") and the answer streams in as a short lead
+sentence followed by an interactive answer: KPI tiles, charts, tables and chips.
+Answers are written in [A2UI](https://a2ui.org/specification/v1.0-a2ui/) and can only
+use components from a fixed catalog.
+
+Today the answers come from a scripted agent that runs in the browser on fixture
+data. There is no LLM, no real sales API and no auth yet; see the [roadmap](#roadmap).
+
+## Running it
+
+You need Node 24 or later (developed on Node 26) and pnpm 12.
+
+```sh
+pnpm install
+pnpm dev        # web on http://localhost:5173, server on http://localhost:8787
+```
+
+Open http://localhost:5173/assistant.
+
+| Command          | What it does                                   |
+| ---------------- | ---------------------------------------------- |
+| `pnpm dev`       | Runs the web app (Vite) and the server (tsx watch) |
+| `pnpm test`      | Runs Vitest in every package                   |
+| `pnpm typecheck` | Runs `tsc` in every package                    |
+| `pnpm lint`      | Runs ESLint over the repo                      |
+| `pnpm build`     | Builds the web app and typechecks the rest     |
+
+On Node 26 the web tests run with `NODE_OPTIONS=--no-experimental-webstorage`, because
+Node's experimental `localStorage` breaks jsdom. The test script already sets it.
+
+The packages and the server have no build step: Node runs their `.ts` files directly
+through type stripping. That is why only erasable TypeScript is allowed
+(`erasableSyntaxOnly`) and relative imports carry a `.ts` extension. The web app uses
+extensionless imports and the `@/` alias as usual.
+
+## Layout
+
+```
+apps/
+  web/        React 19 + Vite. The assistant lives in src/features/assistant/
+  server/     Express 5 skeleton: /health, /sales, /catalog.json, and agent interfaces
+packages/
+  a2ui/       A2UI v1.0 protocol schemas, surface state, catalog schemas, catalog.json
+  fixtures/   Brightleaf sales data and its schema
+```
+
+The server has its own [README](apps/server/README.md).
+
+## A2UI version and renderer
+
+The project speaks **A2UI v1.0**. It uses the four agent-to-renderer messages
+(`createSurface`, `updateComponents`, `updateDataModel`, `deleteSurface`), `{ "@path" }`
+data bindings, and actions sent back from the UI. It does not use function calls,
+`sendDataModel`, list templates or `@checks` yet.
+
+### Why we use our own renderer (path B)
+
+Phase 1 trialled the official `@a2ui/web_core` and `@a2ui/react` packages against
+writing our own renderer. We chose our own renderer (path B), plus a conformance test
+that keeps us honest against the official schemas:
+
+- **zod versions.** web_core 0.18 needs zod 3; the rest of the project uses zod 4. Under
+  zod 4's `zod/v3` shim, typing components made `tsc` run out of memory.
+- **Failure handling.** web_core rejects a whole batch of components when one prop is
+  bad. We want only that component to fall back and the rest of the answer to render.
+- **API.** The React wrapper needed a deprecated `context` API.
+- **Size.** It added about 105 KB gzipped.
+
+Our renderer is small, and the conformance test runs our messages through web_core's
+official v1.0 schemas, so any drift shows up as a failing test. `@a2ui/web_core` is
+pinned to **0.18.0** (exact) and is a dev dependency only; it never ships in the app or
+the server. Where we are deliberately stricter than web_core (for example, identifier
+rules for component ids), the case is listed by name in `STRICTER_THAN_WEB_CORE` in
+`packages/a2ui/src/conformance.test.ts`.
+
+It would be worth trying web_core again once we need templates, functions or
+`@checks`, or once it moves to zod 4.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph agent["Agent"]
+        local["today: localAgent<br/>(in the browser)"]
+        sse["later: server agent<br/>over SSE"]
+    end
+
+    subgraph web["apps/web"]
+        transport["AgentTransport.send()"]
+        parse["parseMessage()<br/>drops anything invalid"]
+        state["surface state<br/>applyMessage() in useAssistant"]
+        renderer["renderer<br/>A2uiSurface checks each<br/>component against its schema"]
+        catalog["catalog<br/>catalogViews → charts, KPIs, …"]
+    end
+
+    transport -- "AgentInput<br/>(question or action)" --> agent
+    agent -- "AgentEvent stream<br/>text | a2ui" --> transport
+    transport -- "a2ui messages" --> parse --> state --> renderer --> catalog
+    catalog -. "chip or button press<br/>(A2UI action)" .-> transport
+```
+
+1. **`AgentTransport` is the only seam between the UI and the agent.** It has one
+   method, `send(input, signal)`, which returns a stream of `AgentEvent`s: `text`
+   (pieces of the lead sentence) or `a2ui` (one A2UI message). Today
+   `createLocalAgent` implements it in the browser; later an SSE client will, and
+   nothing else in the UI changes.
+2. **`parseMessage`** (`packages/a2ui`) checks every A2UI message against the v1.0
+   schemas. Invalid messages are dropped, with a warning in development.
+3. **Surface state** is a pure function, `applyMessage(surfaces, message)`. The
+   conversation reducer in `useAssistant.ts` records which turn owns each surface, and
+   ignores late events from an answer that was stopped or replaced.
+4. **The renderer** (`A2uiSurface.tsx`) checks each component's resolved props against
+   its catalog schema before drawing it:
+   - Data that hasn't arrived yet shows a skeleton.
+   - A component that fails its schema shows a fallback line, and only that component
+     is affected.
+   - Nothing is drawn that hasn't passed its schema.
+5. **The catalog** maps each component name to a React view built from the UI kit in
+   `apps/web/src/components/viz` and `components/chat`.
+
+When the user presses a chip or button inside an answer, the UI sends an A2UI action
+back through the same `send()`. It either asks a new question or updates the existing
+answer in place, like the Revenue/Units toggle on the breakdown.
+
+### The catalog
+
+The catalog has 15 components: Column, Row, Card, Text, Divider, Kpi, Donut, Trend,
+RankBars, Gauge, Table, KeyValue, Button, Chips and Link.
+
+Their zod schemas live in `packages/a2ui/src/catalog.ts` rather than in the web app,
+so the server can serve `catalog.json` and, later, check its own agent's output with
+the same rules. Each schema describes a component's props after bindings resolve;
+`wireSchema(name)` derives the on-the-wire form, where any prop except
+`children`/`child` may be a `{ "@path" }` binding.
+
+`packages/a2ui/catalog.json` is generated from those schemas and checked in. It is the
+document a future model will be given, and the server serves it at `GET /catalog.json`.
+
+## Adding a catalog component
+
+As an example, adding a `Badge` component:
+
+1. **Schema.** Add an entry to `catalogSchemas` in `packages/a2ui/src/catalog.ts`.
+   - Use `.strict()`, so unknown props are rejected.
+   - Use `.describe()` on the component and on any prop a model could get wrong; these
+     descriptions end up in `catalog.json`.
+   - If agents need guidance on when to use the component, add a line to
+     `INSTRUCTIONS` in the same file.
+
+   ```ts
+   Badge: z
+     .object({ label: z.string(), tone: z.enum(["good", "warn", "bad"]).optional() })
+     .strict()
+     .describe("A short status label, such as 'On target'."),
+   ```
+
+2. **View.** Add a render function to `catalogViews` in
+   `apps/web/src/features/assistant/a2ui/catalog.tsx`. TypeScript refuses to compile
+   until every catalog component has a view, and `props` is typed from the schema.
+   - If the default skeleton height (`h-12`) doesn't fit, add one to `SKELETON_HEIGHT`.
+   - Status colours always come with an icon and a label, never colour alone.
+
+   ```tsx
+   // StatusBadge stands in for a UI-kit component you would write in
+   // apps/web/src/components/viz.
+   Badge: ({ props }) => <StatusBadge tone={props.tone}>{props.label}</StatusBadge>,
+   ```
+
+3. **Regenerate `catalog.json`** and commit it alongside the schema change:
+
+   ```sh
+   pnpm --filter @brightleaf/a2ui catalog:generate
+   ```
+
+   `catalog.test.ts` fails if the checked-in file differs from the schemas, so a stale
+   file can't slip through.
+
+4. **Test.** Add a case to `A2uiSurface.test.tsx` covering valid props, invalid props
+   (the fallback appears) and a pending binding (a skeleton appears). If an agent script
+   uses the new component, `scripts.conformance.test.ts` checks it automatically.
+
+## Tests worth knowing about
+
+- **`packages/a2ui/src/conformance.test.ts`.** Every protocol sample is also checked
+  with `@a2ui/web_core`'s official v1.0 schemas.
+- **`apps/web/src/features/assistant/agent/scripts.conformance.test.ts`.** Every message
+  from every scripted answer must:
+  - pass our parser and web_core's official schema;
+  - pass the catalog's wire schema;
+  - once applied, leave every component valid with nothing pending.
+
+  A real agent will be held to the same bar.
+- **`packages/a2ui/src/catalog.test.ts`.** `catalog.json` must match the schemas.
+- **`packages/fixtures/src/fixture.test.ts`.** The fixture's figures agree with each
+  other, so the answers' arithmetic can be trusted:
+  - categories, months and stores each total ₹5 Cr;
+  - each category's monthly split adds up to its revenue;
+  - each month's categories add up to that month's revenue.
+
+## Conventions
+
+- **Numbers** are Indian style, `en-IN`, with ₹ in lakh and crore: ₹1,840, ₹1.84 L,
+  ₹5 Cr. Use `formatFigure`, `inrShort` and `formatChange` in
+  `apps/web/src/components/viz/format.ts`.
+- **Charts** use the categorical palette in `--series-1..8` and the status colours in
+  `--status-good/warn/bad` (`apps/web/src/index.css`). Every chart:
+  - has a single y-axis;
+  - has a screen-reader data table;
+  - respects reduced motion.
+- **Comments** explain why, not what.
+- **Dependencies.** Ask before adding one.
+
+## Roadmap
+
+1. **A real sales API.** Implement `SalesTools` and `loadSales` in the server against
+   it, keeping the `SalesSnapshot` schema in `packages/fixtures` as the contract.
+2. **A backend agent with a provider adapter.** Write a `ModelProvider` adapter for the
+   chosen LLM and an `Agent` that uses the sales tools.
+   - Give the model `catalog.json`.
+   - Check its output with `parseMessage` and `wireSchema` before sending.
+
+   The interfaces are in `apps/server/src/agent/`.
+3. **An SSE transport replacing `localAgent`.** Implement `POST /assistant/stream`
+   following the contract documented in `apps/server/src/routes/assistant.ts`, and add
+   an SSE `AgentTransport` in the web app. Nothing else in the UI needs to change.
+4. **Optional A2UI v1.0 features:**
+   - list templates, so a list's rows can come from data;
+   - `@checks` validation;
+   - function calls (`callRendererFunction` / `callAgentFunction`);
+   - `sendDataModel`.
+
+   These are the point to revisit `@a2ui/web_core` (see above).

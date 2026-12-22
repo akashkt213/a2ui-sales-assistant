@@ -4,8 +4,8 @@
 // { "@path" }, so the layout shows as skeletons before the numbers arrive.
 import { CATALOG_ID, type A2uiAction, type AgentEvent, type ComponentAction } from "@brightleaf/a2ui";
 import type { CategorySales, SalesSnapshot } from "@brightleaf/fixtures";
-import { formatFigure, inrShort } from "@/components/viz/format";
-import { findCategory, findUnknownTerm, matchIntent } from "./intents";
+import { findCategory, findUnknownTerm, matchIntent } from "./intents.ts";
+import { formatFigure,inrShort } from "./format.ts";
 
 export type Step = { delay: number; event: AgentEvent };
 type Component = { id: string; component: string } & Record<string, unknown>;

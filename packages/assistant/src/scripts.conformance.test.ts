@@ -14,7 +14,7 @@ import {
   type Surfaces,
 } from "@brightleaf/a2ui";
 import { brightleafSnapshot, emptySnapshot, normalizeSnapshot, type SalesSnapshot } from "@brightleaf/fixtures";
-import { answerAction, answerQuestion, type Step } from "./scripts";
+import { answerAction, answerQuestion, type Step } from "./scripts.ts";
 
 const snapshot = normalizeSnapshot(brightleafSnapshot);
 const ids = () => {

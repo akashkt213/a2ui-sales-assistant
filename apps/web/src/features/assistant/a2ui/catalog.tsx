@@ -15,7 +15,7 @@ import { KpiTile } from "@/components/viz/KpiTile";
 import { RankBars as RankBarsView } from "@/components/viz/RankBars";
 import { ShareDonut } from "@/components/viz/ShareDonut";
 import { TrendChart } from "@/components/viz/TrendChart";
-import { formatFigure, type FigureFormat } from "@/components/viz/format";
+import { formatFigure, type FigureFormat } from "@brightleaf/assistant";
 import { cn } from "@/lib/utils";
 
 export type ViewArgs<P> = {

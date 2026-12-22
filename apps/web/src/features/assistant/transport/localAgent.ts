@@ -1,7 +1,7 @@
 // An agent that runs in the browser over the sales data, so the UI works end
 // to end before any backend or LLM exists.
 import { normalizeSnapshot } from "@brightleaf/fixtures";
-import { answerAction, answerQuestion } from "../agent/scripts";
+import { answerAction, answerQuestion } from "@brightleaf/assistant";
 import { SalesUnavailable, type SalesLoader } from "../data/salesLoader";
 import type { AgentEvent, AgentInput, AgentTransport } from "./types";
 

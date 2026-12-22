@@ -1,4 +1,6 @@
-import { formatChange, formatFigure, formatTick, inrShort } from "./format";
+// import { formatChange, formatFigure, formatTick, inrShort } from "./format";
+
+import { formatChange, formatFigure, formatTick, inrShort } from "./format.ts";
 
 test.each([
   [0, "₹0"],

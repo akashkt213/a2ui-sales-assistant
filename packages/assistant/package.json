@@ -1,0 +1,24 @@
+{
+  "name": "@brightleaf/assistant",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./format": "./src/format.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@brightleaf/a2ui": "workspace:*",
+    "@brightleaf/fixtures": "workspace:*"
+  },
+  "devDependencies": {
+    "@a2ui/web_core": "0.18.0",
+    "@types/node": "^26.6.12",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

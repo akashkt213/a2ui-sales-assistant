@@ -1,5 +1,5 @@
 import { brightleafSnapshot } from "@brightleaf/fixtures";
-import { findCategory, findUnknownTerm, matchIntent } from "./intents";
+import { findCategory, findUnknownTerm, matchIntent } from "./intents.ts";
 
 test.each([
   ["Break down sales by category", "breakdown"],

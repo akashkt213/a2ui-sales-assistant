@@ -43,8 +43,10 @@ export function createLocalAgent({ load, speed = 1 }: LocalAgentOptions): AgentT
     async *send(input: AgentInput, signal: AbortSignal): AsyncIterable<AgentEvent> {
       let raw;
       try {
-        raw = await load();
+        raw = await load(signal);
       } catch (error) {
+        // Stopping mid-request is not a data failure; don't tell the user it was.
+        if (signal.aborted) throw abortError();
         throw error instanceof SalesUnavailable ? error : new SalesUnavailable({ cause: error });
       }
       if (signal.aborted) throw abortError();

@@ -13,8 +13,8 @@ export const SalesSnapshot = z.object({
     new_customers_30d: Count,
     /** returns ÷ revenue × 100 */
     return_rate_pct: z.number().finite().nonnegative(),
-    /** share of this month's revenue target reached */
-    target_pct: z.number().finite().nonnegative(),
+    /** share of this month's revenue target reached; null when no target is set */
+    target_pct: z.number().finite().nonnegative().nullable(),
   }),
   revenue: z.object({ value: Money, orders: Count }),
   /** `monthly` holds one value per entry in `months`, oldest first. */

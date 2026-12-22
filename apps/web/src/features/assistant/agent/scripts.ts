@@ -101,6 +101,8 @@ function salesAnswer({ snapshot: s, surfaceId }: Ctx): Step[] {
     (top ? ` ${top.name} bring in the most.` : "");
   const followUps = ["Show my top products", "Break down sales by category"];
   if (top) followUps.push(`How did ${top.name.toLowerCase()} do this quarter?`);
+  // No target set for the month: leave the gauge out rather than show 0%.
+  const target = s.figures.target_pct;
 
   return [
     ...lead(text),
@@ -108,12 +110,12 @@ function salesAnswer({ snapshot: s, surfaceId }: Ctx): Step[] {
       surfaceId,
       components: [
         { id: "root", component: "Column", children: ["kpis", "category_card", "follow_ups"], gap: "lg" },
-        { id: "kpis", component: "Row", children: ["kpi_revenue", "kpi_orders", "kpi_aov", "kpi_returns", "target"], minWidth: 10 },
+        { id: "kpis", component: "Row", children: ["kpi_revenue", "kpi_orders", "kpi_aov", "kpi_returns", ...(target === null ? [] : ["target"])], minWidth: 10 },
         { id: "kpi_revenue", component: "Kpi", label: "Revenue", value: bind("/kpis/revenue"), format: "inr" },
         { id: "kpi_orders", component: "Kpi", label: "Orders", value: bind("/kpis/orders"), format: "number" },
         { id: "kpi_aov", component: "Kpi", label: "Avg order value", value: bind("/kpis/aov"), format: "inr" },
         { id: "kpi_returns", component: "Kpi", label: "Return rate", value: bind("/kpis/return_rate"), format: "percent", goodWhen: "down" },
-        { id: "target", component: "Gauge", label: "Monthly target", value: bind("/target/value"), tone: bind("/target/tone") },
+        ...(target === null ? [] : [{ id: "target", component: "Gauge", label: "Monthly target", value: bind("/target/value"), tone: bind("/target/tone") }]),
         { id: "category_card", component: "Card", title: "Revenue by category", child: "by_category" },
         { id: "by_category", component: "RankBars", label: "Revenue by category", items: bind("/categories"), format: "inr" },
       ],
@@ -122,7 +124,7 @@ function salesAnswer({ snapshot: s, surfaceId }: Ctx): Step[] {
         ["/kpis/orders", s.figures.orders],
         ["/kpis/aov", s.figures.orders > 0 ? Math.round(s.revenue.value / s.figures.orders) : null],
         ["/kpis/return_rate", s.figures.return_rate_pct],
-        ["/target", { value: s.figures.target_pct, tone: targetTone(s.figures.target_pct) }],
+        ...(target === null ? [] : [["/target", { value: target, tone: targetTone(target) }] as [string, unknown]]),
         ["/categories", byRevenue(s.categories).map((c) => ({ label: c.name, value: c.revenue }))],
       ],
       followUps: chips("follow_ups", followUps),

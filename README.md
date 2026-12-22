@@ -6,23 +6,33 @@ sentence followed by an interactive answer: KPI tiles, charts, tables and chips.
 Answers are written in [A2UI](https://a2ui.org/specification/v1.0-a2ui/) and can only
 use components from a fixed catalog.
 
-Today the answers come from a scripted agent that runs in the browser on fixture
-data. There is no LLM, no real sales API and no auth yet; see the [roadmap](#roadmap).
+The figures come from a Postgres database of orders, order items and returns: the
+server computes every number with SQL and serves it at `GET /sales`. The answers
+themselves are still written by a scripted agent in the browser. There is no LLM and
+no auth yet; see the [roadmap](#roadmap).
 
 ## Running it
 
-You need Node 24 or later (developed on Node 26) and pnpm 12.
+You need Node 24 or later (developed on Node 26), pnpm 12, and Docker with the
+Compose plugin.
 
 ```sh
 pnpm install
+pnpm db:setup   # start Postgres, apply migrations, seed six months of orders
 pnpm dev        # web on http://localhost:5173, server on http://localhost:8787
 ```
 
-Open http://localhost:5173/assistant.
+Open http://localhost:5173/assistant. If the server or database is down, the
+assistant says it couldn't read your sales data rather than showing stale numbers.
 
 | Command          | What it does                                   |
 | ---------------- | ---------------------------------------------- |
 | `pnpm dev`       | Runs the web app (Vite) and the server (tsx watch) |
+| `pnpm db:setup`  | `db:up`, `db:migrate` and `db:seed` in one go  |
+| `pnpm db:up`     | Starts Postgres 18 in Docker and waits until it's ready |
+| `pnpm db:down`   | Stops it; the data stays in a Docker volume    |
+| `pnpm db:migrate`| Applies pending migrations                     |
+| `pnpm db:seed`   | Replaces all data with generated orders (see the [server README](apps/server/README.md#seed-data)) |
 | `pnpm test`      | Runs Vitest in every package                   |
 | `pnpm typecheck` | Runs `tsc` in every package                    |
 | `pnpm lint`      | Runs ESLint over the repo                      |
@@ -41,10 +51,11 @@ extensionless imports and the `@/` alias as usual.
 ```
 apps/
   web/        React 19 + Vite. The assistant lives in src/features/assistant/
-  server/     Express 5 skeleton: /health, /sales, /catalog.json, and agent interfaces
+  server/     Express 5 + Drizzle: sales endpoints over Postgres, catalog.json,
+              agent interfaces
 packages/
   a2ui/       A2UI v1.0 protocol schemas, surface state, catalog schemas, catalog.json
-  fixtures/   Brightleaf sales data and its schema
+  fixtures/   The SalesSnapshot schema (the API contract) and a fixture for tests
 ```
 
 The server has its own [README](apps/server/README.md).
@@ -194,6 +205,9 @@ As an example, adding a `Badge` component:
 
   A real agent will be held to the same bar.
 - **`packages/a2ui/src/catalog.test.ts`.** `catalog.json` must match the schemas.
+- **`apps/server/test/repository.test.ts`.** Every figure the SQL produces is checked
+  against a plain JavaScript calculation over the same generated rows, on a real
+  Postgres (PGlite) with the real migrations.
 - **`packages/fixtures/src/fixture.test.ts`.** The fixture's figures agree with each
   other, so the answers' arithmetic can be trusted:
   - categories, months and stores each total ₹5 Cr;
@@ -215,8 +229,9 @@ As an example, adding a `Badge` component:
 
 ## Roadmap
 
-1. **A real sales API.** Implement `SalesTools` and `loadSales` in the server against
-   it, keeping the `SalesSnapshot` schema in `packages/fixtures` as the contract.
+1. **Real orders instead of seeded ones.** The schema and queries are in place; what's
+   left is loading the chain's actual sales (an import job or a sync from its point
+   of sale) instead of `pnpm db:seed`.
 2. **A backend agent with a provider adapter.** Write a `ModelProvider` adapter for the
    chosen LLM and an `Agent` that uses the sales tools.
    - Give the model `catalog.json`.

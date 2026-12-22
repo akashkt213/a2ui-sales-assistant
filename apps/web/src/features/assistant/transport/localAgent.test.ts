@@ -234,3 +234,19 @@ test("a loader failure becomes SalesUnavailable", async () => {
     }
   }).rejects.toBeInstanceOf(SalesUnavailable);
 });
+
+test("stopping while the data loads is an abort, not a data failure", async () => {
+  const controller = new AbortController();
+  const agent = createLocalAgent({
+    load: (signal) =>
+      new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new TypeError("fetch aborted")))),
+    speed: 0,
+  });
+  const run = (async () => {
+    for await (const _ of agent.send({ kind: "text", text: "hi" }, controller.signal)) {
+      /* nothing */
+    }
+  })();
+  controller.abort();
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+});

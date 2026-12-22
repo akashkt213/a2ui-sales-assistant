@@ -8,6 +8,11 @@
   },
   "scripts": {
     "dev": "pnpm --parallel --filter @brightleaf/web --filter @brightleaf/server dev",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:down": "docker compose down",
+    "db:migrate": "pnpm --filter @brightleaf/server db:migrate",
+    "db:seed": "pnpm --filter @brightleaf/server db:seed",
+    "db:setup": "pnpm db:up && pnpm db:migrate && pnpm db:seed",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "lint": "eslint .",

@@ -9,7 +9,7 @@ import { TypingIndicator } from "@/components/chat/TypingIndicator";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { A2uiSurface } from "./a2ui/A2uiSurface";
-import { fixtureLoader } from "./data/salesLoader";
+import { httpSalesLoader } from "./data/salesLoader";
 import { createLocalAgent } from "./transport/localAgent";
 import type { AgentTransport } from "./transport/types";
 import { useAssistant, type Turn } from "./useAssistant";
@@ -30,7 +30,7 @@ function onError(error: A2uiError) {
 }
 
 export function AssistantPage({ transport }: { transport?: AgentTransport }) {
-  const defaultTransport = useMemo(() => createLocalAgent({ load: fixtureLoader }), []);
+  const defaultTransport = useMemo(() => createLocalAgent({ load: httpSalesLoader() }), []);
   const { turns, surfaces, busy, ask, act, stop, reset } = useAssistant(transport ?? defaultTransport);
   const repin = useAutoScroll([turns, surfaces]);
 

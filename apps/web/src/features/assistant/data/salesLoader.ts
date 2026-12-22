@@ -1,15 +1,12 @@
+import { SalesUnavailable } from "@brightleaf/assistant";
 import { brightleafSnapshot, SalesSnapshot } from "@brightleaf/fixtures";
+
+// Moved to @brightleaf/assistant so the server can use it; re-exported so web
+// imports stay the same and instanceof sees one class.
+export { SalesUnavailable };
 
 /** Where the assistant gets its numbers. */
 export type SalesLoader = (signal?: AbortSignal) => Promise<SalesSnapshot>;
-
-/** Its message is shown to the user as-is, so it's written for them. */
-export class SalesUnavailable extends Error {
-  constructor(options?: ErrorOptions) {
-    super("I couldn't read your sales data just now. Please try again in a moment.", options);
-    this.name = "SalesUnavailable";
-  }
-}
 
 /** The bundled fixture, for tests and offline demos. */
 export const fixtureLoader: SalesLoader = async () => brightleafSnapshot;

@@ -1,8 +1,11 @@
 import request from "supertest";
 import { readFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import type { Express } from "express";
-import { CATALOG_ID, buildCatalogJson } from "@brightleaf/a2ui";
+import { CATALOG_ID, buildCatalogJson, parseMessage, type AgentEvent, type AgentInput } from "@brightleaf/a2ui";
 import { SalesSnapshot } from "@brightleaf/fixtures";
+import type { Agent } from "../src/agent/agent.ts";
+import { createScriptedAgent } from "../src/agent/scripted.ts";
 import { createApp } from "../src/app.ts";
 import { generateSeed } from "../src/db/seed/generate.ts";
 import { replaceAll } from "../src/db/seed/insert.ts";
@@ -19,9 +22,12 @@ beforeAll(async () => {
   closeDb = close;
   await replaceAll(db, generateSeed({ endDate: "2026-12-21", scale: 0.03 }));
   sales = createSalesRepository(db, 1);
-  app = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "test" }, { sales });
+  app = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "test" }, { sales, agent: createScriptedAgent({ sales, speed: 0 }) });
 });
 afterAll(() => closeDb());
+
+/** App dependencies built around one repository, with the scripted agent reading it. */
+const withSales = (repo: SalesRepository) => ({ sales: repo, agent: createScriptedAgent({ sales: repo, speed: 0 }) });
 
 /** A repository whose every call fails, as if the database were down. */
 const brokenSales = (message: string) =>
@@ -53,7 +59,7 @@ describe("GET /sales", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const failing = createApp(
       { WEB_ORIGIN: ORIGIN, NODE_ENV: "production" },
-      { sales: brokenSales("connection refused at 10.0.0.5") },
+      withSales(brokenSales("connection refused at 10.0.0.5")),
     );
     const res = await request(failing).get("/sales");
     expect(res.status).toBe(500);
@@ -64,7 +70,7 @@ describe("GET /sales", () => {
 
   test("outside production the error message is shown", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const failing = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "development" }, { sales: brokenSales("boom") });
+    const failing = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "development" }, withSales(brokenSales("boom")));
     const res = await request(failing).get("/sales");
     expect(res.body).toEqual({ error: "boom" });
     log.mockRestore();
@@ -110,7 +116,7 @@ describe("the sales endpoints", () => {
 
   test("a database failure on any endpoint is a 500 with { error }", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const down = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "production" }, { sales: brokenSales("ECONNREFUSED") });
+    const down = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "production" }, withSales(brokenSales("ECONNREFUSED")));
     for (const path of ["/sales/summary", "/sales/monthly", "/sales/categories", "/stores", "/products/top"]) {
       const res = await request(down).get(path);
       expect(res.status, path).toBe(500);
@@ -150,21 +156,148 @@ describe("POST /assistant/stream", () => {
     expect(res.body).toEqual({ error: expect.any(String) });
   });
 
-  test.each([
-    ["a question", { kind: "text", text: "How much did we sell?" }],
-    [
-      "an action",
-      {
-        kind: "action",
-        action: { name: "ask", surfaceId: "answer_1", sourceComponentId: "chips", timestamp: "2026-12-21T10:00:00Z", context: { question: "Show my top products" } },
+});
+
+describe("POST /assistant/stream streams the agent over SSE", () => {
+  const question = { kind: "text", text: "How much did we sell?" } as const;
+  const askAction = {
+    kind: "action",
+    action: { name: "ask", surfaceId: "answer_1", sourceComponentId: "chips", timestamp: "2026-12-21T10:00:00Z", context: { question: "Show my top products" } },
+  } as const;
+
+  /** What the agent yields when called directly, for comparing against the wire. */
+  async function runDirect(input: AgentInput) {
+    const events: AgentEvent[] = [];
+    for await (const event of createScriptedAgent({ sales, speed: 0 }).run(input, new AbortController().signal)) events.push(event);
+    return events;
+  }
+
+  // Surface ids are random per run, so two runs only match once they're masked.
+  const maskIds = (value: unknown) => JSON.parse(JSON.stringify(value).replace(/answer_[0-9a-f]{8}/g, "answer_X"));
+
+  test("forwards every agent event in order, then done", async () => {
+    const res = await request(app).post("/assistant/stream").send(question);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/^text\/event-stream/);
+    expect(res.headers["cache-control"]).toBe("no-cache, no-transform");
+
+    const events = parseSse(res.text);
+    expect(events.at(-1)).toEqual({ event: "done", data: {} });
+
+    const body = events.slice(0, -1);
+    // The event name mirrors the payload's type, so a reader can switch on either.
+    for (const { event, data } of body) expect(event).toBe((data as AgentEvent).type);
+    expect(maskIds(body.map((e) => e.data))).toEqual(maskIds(await runDirect(question)));
+  });
+
+  test("every a2ui event is a valid v1.0 message on one surface", async () => {
+    const events = parseSse((await request(app).post("/assistant/stream").send(question)).text);
+    const messages = events.filter((e) => e.event === "a2ui").map((e) => (e.data as { message: unknown }).message);
+    expect(messages.length).toBeGreaterThan(0);
+    for (const message of messages) expect(parseMessage(message).ok).toBe(true);
+
+    // Each message is { version, <kind>: { surfaceId, ... } }; pick the kind, whatever its key order.
+    const surfaceOf = (m: unknown) =>
+      (Object.entries(m as Record<string, unknown>).find(([key]) => key !== "version")?.[1] as { surfaceId: string }).surfaceId;
+    const ids = new Set(messages.map(surfaceOf));
+    expect(ids.size).toBe(1);
+  });
+
+  test("an ask action is answered on a new surface", async () => {
+    const res = await request(app).post("/assistant/stream").send(askAction);
+    expect(res.status).toBe(200);
+    const events = parseSse(res.text);
+    const created = events.find((e) => e.event === "a2ui" && "createSurface" in (e.data as { message: object }).message);
+    const surfaceId = (created?.data as { message: { createSurface: { surfaceId: string } } }).message.createSurface.surfaceId;
+    expect(surfaceId).toMatch(/^answer_[0-9a-f]{8}$/);
+    expect(surfaceId).not.toBe("answer_1");
+    expect(events.at(-1)?.event).toBe("done");
+  });
+
+  test("a database outage ends the stream with SALES_UNAVAILABLE and no details", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const down = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "production" }, withSales(brokenSales("connect ECONNREFUSED 10.0.0.5:5432")));
+
+    const res = await request(down).post("/assistant/stream").send(question);
+    // The status went out before the failure, so the error travels as an event.
+    expect(res.status).toBe(200);
+    expect(parseSse(res.text)).toEqual([{ event: "error", data: { code: "SALES_UNAVAILABLE" } }]);
+    expect(res.text).not.toMatch(/ECONNREFUSED|10\.0\.0\.5/);
+    // An outage is expected and already explained to the user; only bugs are logged.
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
+
+  test("an agent bug ends the stream with AGENT_FAILED, logged on the server only", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const buggy: Agent = {
+      async *run() {
+        yield { type: "text", delta: "You took " };
+        throw new Error("undefined is not a function at 10.0.0.5");
       },
-    ],
-  ])("501 for a valid body: %s", async (_, body) => {
-    const res = await request(app).post("/assistant/stream").send(body);
-    expect(res.status).toBe(501);
-    expect(res.body).toEqual({ error: "The assistant stream is not implemented yet." });
+    };
+    const failing = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "production" }, { sales, agent: buggy });
+
+    const res = await request(failing).post("/assistant/stream").send(question);
+    expect(parseSse(res.text)).toEqual([
+      { event: "text", data: { type: "text", delta: "You took " } },
+      { event: "error", data: { code: "AGENT_FAILED" } },
+    ]);
+    expect(res.text).not.toContain("10.0.0.5");
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("10.0.0.5") }));
+    log.mockRestore();
+  });
+
+  test("closing the connection aborts the agent's signal", async () => {
+    let markAborted!: () => void;
+    const aborted = new Promise<void>((resolve) => (markAborted = resolve));
+    // Says one word, then waits for an answer that never comes unless aborted.
+    const slow: Agent = {
+      async *run(_input, signal) {
+        signal.addEventListener("abort", markAborted, { once: true });
+        yield { type: "text", delta: "Hello " };
+        await aborted;
+      },
+    };
+
+    // A real port: supertest buffers the whole response, so it can't hang up halfway.
+    const server = createApp({ WEB_ORIGIN: ORIGIN, NODE_ENV: "test" }, { sales, agent: slow }).listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      const client = new AbortController();
+      const res = await fetch(`http://127.0.0.1:${port}/assistant/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(question),
+        signal: client.signal,
+      });
+      const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
+      // The first word arrives while the agent is still running: the response streams, it isn't buffered.
+      expect((await reader.read()).value).toContain("Hello ");
+
+      client.abort();
+      // Resolves only if the route turned the hang-up into an abort; otherwise this times out.
+      await withTimeout(aborted, 2_000);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
+
+/** Splits an SSE body into its events, skipping comment lines like the heartbeat. */
+function parseSse(text: string): { event: string; data: unknown }[] {
+  return text
+    .split("\n\n")
+    .map((block) => block.split("\n").filter((line) => line !== "" && !line.startsWith(":")))
+    .filter((lines) => lines.length > 0)
+    .map((lines) => {
+      const field = (name: string) => lines.find((line) => line.startsWith(`${name}: `))?.slice(name.length + 2);
+      return { event: field("event") ?? "message", data: JSON.parse(field("data") ?? "null") };
+    });
+}
+
+const withTimeout = <T>(promise: Promise<T>, ms: number) =>
+  Promise.race([promise, new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`timed out after ${ms} ms`)), ms))]);
 
 test("404 with { error } for an unknown route", async () => {
   const res = await request(app).get("/nope");

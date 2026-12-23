@@ -51,7 +51,6 @@ export function assistantRouter(agent: Agent) {
 
     try {
       for await (const event of agent.run(req.body, controller.signal)) {
-        console.log("event",event)
         send(event.type, event);
       }
       send("done", {});

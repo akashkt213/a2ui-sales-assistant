@@ -2,9 +2,9 @@
 
 The Express 5 backend for the Brightleaf sales assistant. It serves sales figures
 computed with SQL from a Postgres database (through Drizzle ORM), and the A2UI
-catalog. It also defines the interfaces a server-side agent will implement; the
-web app still writes its answers with an in-browser scripted agent, but reads
-its numbers from `GET /sales` here.
+catalog, and streams the assistant's answers over Server-Sent Events. Today the
+answers come from a scripted agent (`src/agent/scripted.ts`); the interfaces an
+LLM-backed agent will implement are alongside it.
 
 ## Run
 
@@ -50,12 +50,49 @@ Invalid values stop the server at startup. The web app finds the server through
 | `GET /stores`                 | Orders, revenue and return rate per store, by revenue                    |
 | `GET /products/top?n=5`       | Best sellers by revenue (`n` 1–20)                                       |
 | `GET /catalog.json`           | The generated A2UI catalog from `packages/a2ui`                          |
-| `POST /assistant/stream`      | Validates an `AgentInput` body (400 with zod `issues`), then answers 501 |
+| `POST /assistant/stream`      | Streams the agent's answer to an `AgentInput` body as SSE (see below); a bad body is a 400 with zod `issues` |
 
 The sales endpoints under `/sales`, `/stores` and `/products` are the five agent tools
 (`get_summary`, `get_monthly`, `get_categories`, `list_stores`, `list_top_products`)
 over HTTP, with the same limits on their inputs. Errors are always `{ error }`; a bad
 query string is a 400 with `issues`, and unknown routes are 404.
+
+### The assistant stream
+
+`POST /assistant/stream` takes `{ kind: "text", text }` or `{ kind: "action", action }`
+and answers `200` with `Content-Type: text/event-stream`. Each `AgentEvent` is one
+event named after its type:
+
+```
+event: text
+data: {"type":"text","delta":"You took 63,018 "}
+
+event: a2ui
+data: {"type":"a2ui","message":{"version":"1.0","createSurface":{…}}}
+
+event: done
+data: {}
+```
+
+- **The end.** A complete answer always ends with `done`. A stream that stops
+  without it was cut short.
+- **Errors.** The status has already gone out by then, so a failure is a last
+  `event: error` with a code and nothing else: `SALES_UNAVAILABLE` when the
+  database can't be read, `AGENT_FAILED` for anything else (logged on the server).
+  The message never reaches the browser, since it could name a host or a query.
+- **Stop.** When the client hangs up early, the route aborts the signal it gave
+  `Agent.run`, so the agent stops querying. It listens on the response's `close`,
+  not the request's: in current Node a request's `close` fires as soon as
+  `express.json()` has read the body.
+- **Heartbeat.** A `:` comment line every 15 s stops proxies closing a quiet
+  connection while an agent thinks. SSE readers skip comments.
+
+Try it with curl (`-N` turns off buffering, so you see the words arrive):
+
+```sh
+curl -N -X POST localhost:8787/assistant/stream \
+  -H 'content-type: application/json' -d '{"kind":"text","text":"How much did we sell?"}'
+```
 
 ## Data
 
@@ -122,19 +159,25 @@ so `pnpm test` needs no database server, Docker or setup, in CI or locally.
 `test/repository.test.ts` checks every SQL figure against a plain JavaScript
 calculation over the same generated rows, plus hand-made cases for time zones,
 new customers, missing targets, an empty company and another company's data.
+`test/scripted-agent.test.ts` runs the agent over that data, and the stream tests
+in `test/app.test.ts` check the SSE route: what it forwards, its error codes, and
+that hanging up on a real port aborts the agent.
 
 ## Layout
 
-- `src/app.ts`: `createApp(config, { sales })`, with no `listen`, so tests can use
-  supertest.
+- `src/app.ts`: `createApp(config, { sales, agent })`, with no `listen`, so tests
+  can use supertest and pass in a fake agent. `src/index.ts` wires the real ones.
 - `src/db/`: the schema, the connection, and the migrate and seed scripts.
   `seed/` holds the catalog of stores and products, and the generator.
 - `src/sales/repository.ts`: every figure as a query. It implements the agent's
   `SalesTools`, plus `snapshot()` for `GET /sales`.
 - `src/middleware/`: `validate` for bodies, `validateQuery` for query strings, and
   the 404 and error handlers.
-- `src/routes/`: one router per area. `assistant.ts` describes the planned SSE contract.
-- `src/agent/`: interfaces only, with no implementation and no SDKs:
+- `src/routes/`: one router per area. `assistant.ts` is the SSE route.
+- `src/agent/scripted.ts`: `createScriptedAgent({ sales })`, which reads a snapshot
+  from the repository and plays the scripts from `@brightleaf/assistant`. Surface
+  ids are random, because one agent serves every browser.
+- `src/agent/`: the rest are interfaces, with no implementation and no SDKs:
   - `ModelProvider`: streams a chat completion with tool calls, whatever the provider.
   - `salesToolInputs`: zod input schemas for the five tools, and the `SalesTools` type.
   - `Agent`: `run(input, signal)` yields the same `AgentEvent`s as the browser's
@@ -144,7 +187,5 @@ new customers, missing targets, an empty company and another company's data.
 
 1. **Real orders:** load the chain's actual sales (an import job or a sync from its
    point of sale) in place of the seed.
-2. **Provider adapter:** a `ModelProvider` for a chosen LLM provider.
-3. **SSE implementation:** `POST /assistant/stream` running an `Agent` over the sales
-   repository and streaming its events as described in `src/routes/assistant.ts`,
-   and an SSE `AgentTransport` in the web app replacing `localAgent`.
+2. **LLM agent:** a `ModelProvider` for a chosen LLM provider, and an `Agent` over
+   it and the sales tools, passed to `createApp` in place of the scripted one.

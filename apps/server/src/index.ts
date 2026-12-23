@@ -1,3 +1,4 @@
+import { createScriptedAgent } from "./agent/scripted.ts";
 import { createApp } from "./app.ts";
 import { loadConfig } from "./config.ts";
 import { connect } from "./db/client.ts";
@@ -5,7 +6,9 @@ import { createSalesRepository } from "./sales/repository.ts";
 
 const config = loadConfig();
 const { db, close } = connect(config.DATABASE_URL);
-const server = createApp(config, { sales: createSalesRepository(db, config.COMPANY_ID) }).listen(config.PORT, () => {
+// One repository for both: the API's figures and the agent's answers agree.
+const sales = createSalesRepository(db, config.COMPANY_ID);
+const server = createApp(config, { sales, agent: createScriptedAgent({ sales }) }).listen(config.PORT, () => {
   console.log(`server listening on http://localhost:${config.PORT}`);
 });
 

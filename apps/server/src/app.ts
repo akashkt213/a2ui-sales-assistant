@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import type { Agent } from "./agent/agent.ts";
 import type { Config } from "./config.ts";
 import { errorHandler, notFound } from "./middleware/errors.ts";
 import { assistantRouter } from "./routes/assistant.ts";
@@ -10,6 +11,8 @@ import type { SalesRepository } from "./sales/repository.ts";
 export type AppDeps = {
   /** Sales figures, computed from the database. */
   sales: SalesRepository;
+  /** Answers questions for POST /assistant/stream. */
+  agent: Agent;
 };
 
 // No listen() here so tests can drive the app with supertest.
@@ -24,7 +27,7 @@ export function createApp(config: Pick<Config, "WEB_ORIGIN" | "NODE_ENV">, deps:
   });
   app.use(salesRouter(deps.sales));
   app.use(catalogRouter());
-  app.use(assistantRouter());
+  app.use(assistantRouter(deps.agent));
 
   app.use(notFound);
   app.use(errorHandler({ production: config.NODE_ENV === "production" }));
